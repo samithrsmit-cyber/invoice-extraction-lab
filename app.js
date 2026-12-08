@@ -34,6 +34,29 @@ function isSchema(raw, fields) {
     return fields.every(k=>types[k]==='integer'?Number.isInteger(data[k]):typeof data[k]===types[k]&&(types[k]!=='number'||Number.isFinite(data[k])));
   } catch {return false;}
 }
+let baseDownload;
+function getBaseBlob(){
+  if(!baseDownload){
+    baseDownload=(async ()=>{
+      const response=await fetch(baseUrl,{signal:AbortSignal.timeout(180000)});
+      if(!response.ok)throw Error('Base model download failed ('+response.status+').');
+      if(!response.body)return response.blob();
+      const reader=response.body.getReader();
+      const total=Number(response.headers.get('content-length'));
+      let loaded=0;
+      const chunks=[];
+      while(true){
+        const {done,value}=await reader.read();
+        if(done)break;
+        chunks.push(value);
+        loaded+=value.byteLength;
+        $('status').textContent=total?'Downloading base weights… '+Math.min(100,Math.floor(loaded/total*100))+'%':'Downloading base weights… '+Math.round(loaded/1e6)+' MB';
+      }
+      return new Blob(chunks,{type:'application/octet-stream'});
+    })().catch(e=>{baseDownload=undefined;throw e;});
+  }
+  return baseDownload;
+}
 async function infer(mode,prompt,fields){
   const label=mode==='base'?'Base model':'Round 2';
   const model=new Wllama({default:wasmUrl},{suppressNativeLog:true, logger:LoggerWithoutDebug});
@@ -45,8 +68,9 @@ async function infer(mode,prompt,fields){
       if(!response.ok)throw Error('The Round 2 adapter could not be downloaded ('+response.status+').');
       lora=[{blob:await response.blob(),scale:1}];
     }
-    await model.loadModelFromUrl(baseUrl,{n_ctx:2304,n_threads:1,n_gpu_layers:0,lora_adapters:lora,retries:1,connections:1,
-      progressCallback:p=>{ if(p.total) $('status').textContent='Downloading '+label+'… '+Math.min(100,Math.floor(p.loaded/p.total*100))+'%'; }});
+    const blob=await getBaseBlob();
+    $('status').textContent='Initializing '+label+'…';
+    await model.loadModel([blob],{n_ctx:2304,n_threads:1,n_gpu_layers:0,lora_adapters:lora});
     $('status').textContent=label+' is generating…';
     const start=performance.now();
     const answer=await model.createCompletion({prompt,temperature:0,max_tokens:64,stop:['<|im_end|>']});
